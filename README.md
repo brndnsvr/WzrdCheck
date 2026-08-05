@@ -45,9 +45,15 @@ Notifications only deliver from the bundled, signed `.app` — not from a bare
 ## Implementation notes
 
 - Unprivileged ICMP via `SOCK_DGRAM` (Apple SimplePing approach): no root, no
-  helper tool, works inside the App Sandbox with the outgoing-network
-  entitlement. IPv4 and IPv6 (ICMPv6) both supported; replies are matched by
-  identifier + sequence so stale replies from earlier rungs are discarded.
+  helper tool, works inside the App Sandbox. Note that the sandbox needs
+  **both** `com.apple.security.network.client` and
+  `com.apple.security.network.server`: the echo request goes out under the
+  client entitlement, but inbound echo replies on an unconnected datagram
+  socket are only delivered with the server entitlement (verified
+  empirically — with client alone, `sendto` succeeds and replies are silently
+  never delivered). IPv4 and IPv6 (ICMPv6) both supported; replies are
+  matched by identifier + sequence so stale replies from earlier rungs are
+  discarded.
 - The ladder is a pure state machine (`WzrdCheckCore.HostLadder`) driven by
   events and returning commands; all timing lives in the runtime layer. Each
   host runs on its own independent schedule.

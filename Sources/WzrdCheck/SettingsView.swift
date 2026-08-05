@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var isValidating = false
     @State private var editTarget: MonitoredHost?
     @State private var sleepValueText = ""
+    @State private var sleepFieldMessage: String?
 
     var body: some View {
         @Bindable var model = model
@@ -78,13 +79,7 @@ struct SettingsView: View {
                         .multilineTextAlignment(.trailing)
                         .frame(width: 70)
                         .onChange(of: sleepValueText) { _, newValue in
-                            let digits = newValue.filter(\.isNumber)
-                            if digits != newValue {
-                                sleepValueText = digits
-                            }
-                            if let value = Int(digits), value > 0 {
-                                model.settings.sleepValue = value
-                            }
+                            commitSleepValue(newValue)
                         }
                     Picker("", selection: $model.settings.sleepUnit) {
                         ForEach(SleepUnit.allCases) { unit in
@@ -94,6 +89,11 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 110)
                     Spacer()
+                }
+                if let sleepFieldMessage {
+                    Text(sleepFieldMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
                 Text("After two consecutive replies a host is trusted; probing pauses this long, then trust must be re-earned.")
                     .font(.caption)
@@ -120,6 +120,8 @@ struct SettingsView: View {
         .frame(width: 480)
         .onAppear {
             sleepValueText = String(model.settings.sleepValue)
+            sleepFieldMessage = nil
+            model.refreshLaunchAtLogin()
         }
         .sheet(item: $editTarget) { host in
             EditHostSheet(host: host)
@@ -127,7 +129,29 @@ struct SettingsView: View {
         }
     }
 
+    /// Numeric-only, ASCII-only, clamped to 1...maxSleepValue. Invalid input
+    /// keeps the previous effective value and says so instead of silently
+    /// desyncing the field from the model.
+    private func commitSleepValue(_ rawText: String) {
+        let digits = rawText.filter { $0.isASCII && $0.isNumber }
+        guard digits == rawText else {
+            sleepValueText = digits // re-triggers onChange with clean input
+            return
+        }
+        guard let value = Int(digits), value >= 1 else {
+            sleepFieldMessage = "Enter a number of 1 or more — keeping \(model.settings.sleepValue)."
+            return
+        }
+        guard value <= AppSettings.maxSleepValue else {
+            sleepValueText = String(AppSettings.maxSleepValue) // re-triggers onChange
+            return
+        }
+        sleepFieldMessage = nil
+        model.settings.sleepValue = value
+    }
+
     private func addHost() {
+        guard !isValidating else { return }
         let candidate = newHostText
         addError = nil
         isValidating = true
@@ -182,6 +206,7 @@ struct EditHostSheet: View {
     }
 
     private func save() {
+        guard !isValidating else { return }
         validationError = nil
         isValidating = true
         Task {

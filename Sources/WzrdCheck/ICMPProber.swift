@@ -81,6 +81,15 @@ private final class ProbeSession: @unchecked Sendable {
         timeout: Duration,
         continuation: CheckedContinuation<ProbeOutcome, Never>
     ) {
+        // If cancel() won the race onto the queue (a task cancelled before —
+        // or while — the probe was being set up), the session is already
+        // finished with no continuation stored. Resume immediately and do not
+        // open a socket, or the continuation would hang forever and the fd
+        // would leak.
+        guard !finished else {
+            continuation.resume(returning: .timedOut)
+            return
+        }
         self.continuation = continuation
 
         let proto: Int32 = address.family == AF_INET6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP
@@ -168,13 +177,5 @@ private final class ProbeSession: @unchecked Sendable {
         }
         continuation?.resume(returning: outcome)
         continuation = nil
-    }
-}
-
-extension Duration {
-    /// Whole nanoseconds, for DispatchSourceTimer scheduling.
-    var wholeNanoseconds: Int {
-        let (seconds, attoseconds) = components
-        return Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
     }
 }

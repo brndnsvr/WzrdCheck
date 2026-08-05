@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WzrdCheckCore
 
 /// Debug-only time compression: set WZRDCHECK_TIME_SCALE=60 in the
@@ -30,6 +31,10 @@ enum HostDisplayState {
 @MainActor
 @Observable
 final class MonitoredHost: Identifiable {
+
+    private nonisolated static let logger = Logger(
+        subsystem: "com.brndnsvr.WzrdCheck", category: "monitor"
+    )
 
     let config: HostConfig
     nonisolated var id: UUID { config.id }
@@ -121,9 +126,11 @@ final class MonitoredHost: Identifiable {
             } catch {
                 // DNS is unavailable or the name vanished: pace exactly like
                 // a probe timeout so the ladder cadence is preserved.
+                Self.logger.info("Resolution failed for \(self.config.address, privacy: .public); treating as timeout")
                 try? await Task.sleep(for: timeout)
                 return .timedOut
             }
+            if Task.isCancelled { return .timedOut }
         }
         guard let address = cachedAddress else { return .timedOut }
 
@@ -156,7 +163,11 @@ extension MonitoredHost {
         case .waitingHourly, .probingHourly:
             return .down
         case .probing:
-            return machine.availability == .down ? .down : .checking
+            switch machine.availability {
+            case .down: return .down
+            case .up: return .up
+            case .unknown: return .checking
+            }
         case .idle:
             return .checking
         }
@@ -165,13 +176,18 @@ extension MonitoredHost {
     var stateLabel: String {
         switch machine.mode {
         case .sleeping:
-            return "Sleeping"
+            return "Up · sleeping"
         case .waitingHourly:
             return "Down"
         case .probingHourly:
             return "Down · probing"
         case .probing(let rung):
-            let prefix = machine.availability == .down ? "Down" : "Checking"
+            let prefix: String
+            switch machine.availability {
+            case .down: prefix = "Down"
+            case .up: prefix = "Up"
+            case .unknown: prefix = "Checking"
+            }
             return "\(prefix) · rung \(rung)/\(HostLadder.rungCount)"
         case .idle:
             return "Starting"
@@ -184,11 +200,5 @@ extension MonitoredHost {
         return ms < 10
             ? String(format: "%.2f ms", ms)
             : String(format: "%.0f ms", ms)
-    }
-}
-
-extension Duration {
-    var timeInterval: TimeInterval {
-        Double(wholeNanoseconds) / 1_000_000_000
     }
 }

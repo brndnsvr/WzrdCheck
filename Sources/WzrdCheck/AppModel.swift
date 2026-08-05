@@ -114,7 +114,18 @@ final class AppModel {
         } catch {
             launchAtLoginError = error.localizedDescription
         }
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        refreshLaunchAtLogin()
+    }
+
+    /// Re-reads the actual login-item status; the user can change it behind
+    /// our back in System Settings › General › Login Items.
+    func refreshLaunchAtLogin() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        if status == .requiresApproval {
+            launchAtLoginError =
+                "Waiting for approval in System Settings › General › Login Items."
+        }
     }
 
     // MARK: - Persistence

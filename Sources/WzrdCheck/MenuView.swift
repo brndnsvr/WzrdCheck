@@ -84,12 +84,14 @@ struct HostRow: View {
 
     private var dotColor: Color {
         switch host.displayState {
-        case .up, .sleeping:
-            return .green
-        case .checking:
-            return (host.machine.currentRung ?? 1) >= 2 ? .orange : .green
         case .down:
             return .red
+        case .up, .sleeping:
+            // A trusted host mid-ladder at rung 2+ has missed replies.
+            return (host.machine.currentRung ?? 1) >= 2 ? .orange : .green
+        case .checking:
+            // First contact: no verdict yet.
+            return (host.machine.currentRung ?? 1) >= 2 ? .orange : .gray
         }
     }
 

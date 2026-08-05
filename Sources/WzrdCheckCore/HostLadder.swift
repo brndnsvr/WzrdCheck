@@ -75,7 +75,9 @@ public struct HostLadder: Sendable, Equatable {
         case enterSleep
         /// DOWN: wait this long before the next hourly probe.
         case waitHourly(Duration)
-        /// Transitioned into DOWN.
+        /// Transitioned into DOWN — from up, or from unknown (a freshly added
+        /// host that turns out to be dead is worth an alert too; deliberate
+        /// extension of the "UP -> DOWN only" rule, deduplicated while down).
         case notifyDown
         /// Transitioned DOWN -> UP (two consecutive replies after being down).
         case notifyRecovered
