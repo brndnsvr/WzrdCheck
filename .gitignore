@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+dist/
+*.xcodeproj
+.DS_Store
+build.log
+TestResults.xcresult/
