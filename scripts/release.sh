@@ -101,19 +101,26 @@ if [[ -f "$DMG_PATH" ]]; then
     rm -f "$DMG_PATH"
 fi
 
-# Step 3: Create the DMG (containing the stapled .app).
+# Step 3: Create the DMG (containing the stapled .app). The pretty-layout
+# pass drives Finder via AppleScript, which fails when the calling terminal
+# lacks Automation permission for Finder; fall back to --skip-jenkins, which
+# skips only the window styling — the Applications drop-link is unaffected.
 echo "==> Creating DMG..."
-create-dmg \
-    --volname "$APP_NAME" \
-    --volicon "$ICON_PATH" \
-    --window-pos 200 120 \
-    --window-size 600 400 \
-    --icon-size 100 \
-    --icon "${APP_NAME}.app" 150 190 \
-    --app-drop-link 450 190 \
-    --hide-extension "${APP_NAME}.app" \
-    "$DMG_PATH" \
-    "$APP_PATH"
+DMG_ARGS=(
+    --volname "$APP_NAME"
+    --volicon "$ICON_PATH"
+    --window-pos 200 120
+    --window-size 600 400
+    --icon-size 100
+    --icon "${APP_NAME}.app" 150 190
+    --app-drop-link 450 190
+    --hide-extension "${APP_NAME}.app"
+)
+if ! create-dmg "${DMG_ARGS[@]}" "$DMG_PATH" "$APP_PATH"; then
+    echo "==> Finder scripting failed (Automation permission?); retrying with --skip-jenkins..."
+    rm -f "$DMG_PATH"
+    create-dmg "${DMG_ARGS[@]}" --skip-jenkins "$DMG_PATH" "$APP_PATH"
+fi
 
 echo ""
 echo "==> DMG created: $DMG_PATH"
