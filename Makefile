@@ -30,8 +30,9 @@ app: release
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
 	cp "$(BINARY)" "$(APP)/Contents/MacOS/$(APP_NAME)"
 	cp Support/Info.plist "$(APP)/Contents/Info.plist"
+	cp Support/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"
 	printf 'APPL????' > "$(APP)/Contents/PkgInfo"
-	codesign --force --options runtime \
+	codesign --force --options runtime --timestamp \
 		--entitlements "$(ENTITLEMENTS)" \
 		--sign "$(IDENTITY)" "$(APP)"
 	codesign --verify --strict "$(APP)"

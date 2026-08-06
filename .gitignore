@@ -5,3 +5,4 @@ dist/
 .DS_Store
 build.log
 TestResults.xcresult/
+Support/AppIcon.iconset/
