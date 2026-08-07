@@ -55,6 +55,15 @@ final class MonitoredHost: Identifiable {
     private var cachedAddress: ResolvedAddress?
     private var task: Task<Void, Never>?
 
+    /// Resumes the currently pending wait, if any (see interruptibleSleep).
+    private var waitContinuation: CheckedContinuation<Void, Never>?
+    /// Ties each timer to the wait it belongs to, so a timer outliving a
+    /// manually cut-short wait can never resume a later one.
+    private var waitGeneration = 0
+    /// Set by retryNow() before resuming, so interruptibleSleep can report
+    /// that the wait was cut short rather than elapsed.
+    private var waitWasCutShort = false
+
     var notifier: Notifier?
     var sleepIntervalProvider: @MainActor () -> Duration = { .seconds(300) }
 
@@ -99,7 +108,7 @@ final class MonitoredHost: Identifiable {
                 let wait = TimeScale.scaled(gap)
                 nextProbeAt = Date().addingTimeInterval(wait.timeInterval)
                 defer { nextProbeAt = nil }
-                do { try await Task.sleep(for: wait) } catch { return nil }
+                guard await interruptibleSleep(for: wait) != .cancelled else { return nil }
                 cachedAddress = nil // hostnames may move during an outage
 
             case .sendProbe(let timeout):
@@ -112,7 +121,7 @@ final class MonitoredHost: Identifiable {
                 let interval = TimeScale.scaled(sleepIntervalProvider())
                 sleepUntil = Date().addingTimeInterval(interval.timeInterval)
                 defer { sleepUntil = nil }
-                do { try await Task.sleep(for: interval) } catch { return nil }
+                guard await interruptibleSleep(for: interval) != .cancelled else { return nil }
                 cachedAddress = nil // hostnames may point elsewhere after a sleep
                 nextEvent = .wokeFromSleep
 
@@ -120,12 +129,72 @@ final class MonitoredHost: Identifiable {
                 let wait = TimeScale.scaled(delay)
                 nextRecheckAt = Date().addingTimeInterval(wait.timeInterval)
                 defer { nextRecheckAt = nil }
-                do { try await Task.sleep(for: wait) } catch { return nil }
+                switch await interruptibleSleep(for: wait) {
+                case .cancelled:
+                    return nil
+                case .elapsed:
+                    nextEvent = .recheckTimerFired
+                case .cutShort:
+                    // A timed-out manual recheck must not advance the
+                    // recheck ladder, so the machine needs to know.
+                    nextEvent = .retryRequested
+                }
                 cachedAddress = nil
-                nextEvent = .recheckTimerFired
             }
         }
         return nextEvent
+    }
+
+    // MARK: - Interruptible waits
+
+    /// True while a wait is pending that retryNow() could cut short (false
+    /// while a probe is actually in flight).
+    var canRetryNow: Bool { waitContinuation != nil }
+
+    /// Cuts the current wait short so the next probe fires immediately: a
+    /// down host's recheck delay, a walkout gap, or a healthy sleep. No-op
+    /// when nothing is waiting (e.g. a probe is already in flight).
+    func retryNow() {
+        guard waitContinuation != nil else { return }
+        waitWasCutShort = true
+        resumeWait()
+    }
+
+    private enum WaitOutcome {
+        case elapsed, cutShort, cancelled
+    }
+
+    /// Sleeps for `duration` unless cut short by retryNow() or ended by
+    /// cancellation (host removed / app quitting).
+    private func interruptibleSleep(for duration: Duration) async -> WaitOutcome {
+        waitGeneration += 1
+        let generation = waitGeneration
+        waitWasCutShort = false
+        let timer = Task { try? await Task.sleep(for: duration) }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waitContinuation = continuation
+                Task { [weak self] in
+                    _ = await timer.value
+                    self?.finishWait(generation: generation)
+                }
+            }
+        } onCancel: {
+            timer.cancel()
+        }
+        timer.cancel() // stop a timer that outlives a cut-short wait
+        if Task.isCancelled { return .cancelled }
+        return waitWasCutShort ? .cutShort : .elapsed
+    }
+
+    private func finishWait(generation: Int) {
+        guard generation == waitGeneration else { return } // stale timer
+        resumeWait()
+    }
+
+    private func resumeWait() {
+        waitContinuation?.resume()
+        waitContinuation = nil
     }
 
     private func probe(timeout: Duration) async -> HostLadder.Event {

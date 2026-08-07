@@ -25,7 +25,8 @@ Retry immediately, then at 15 s, 30 s, 1 minute — then once a minute.
 - Timeout on rung 9 → host is **DOWN** (5m 05s from first silence).
 - DOWN hosts are rechecked after 1 minute, then 2, then every 5 minutes,
   forever, until removed. Each fresh DOWN restarts the recheck ladder at
-  1 minute.
+  1 minute — or immediately, via the ↻ button on a down host's row in the
+  menu.
 - Two consecutive replies → host is trusted **UP**; probing pauses for the
   configurable sleep interval (default 5 minutes), then trust is re-earned
   with two fresh replies.

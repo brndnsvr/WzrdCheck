@@ -74,6 +74,17 @@ struct HostRow: View {
                     Text(host.stateLabel)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if host.displayState == .down {
+                        Button {
+                            host.retryNow()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!host.canRetryNow)
+                        .help("Probe now")
+                    }
                 }
                 detail
                     .font(.caption2)

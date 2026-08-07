@@ -204,7 +204,7 @@ struct HostLadderTests {
         for delay in delays {
             let probeCommands = machine.handle(.recheckTimerFired)
             #expect(probeCommands == [.sendProbe(timeout: HostLadder.probeTimeout)])
-            #expect(machine.mode == .probingRecheck)
+            #expect(machine.mode == .probingRecheck(manual: false))
 
             let afterTimeout = machine.handle(.timedOut)
             #expect(afterTimeout == [.waitRecheck(delay)])
@@ -242,6 +242,55 @@ struct HostLadderTests {
         _ = machine.handle(.recheckTimerFired)
         let afterFirstMiss = machine.handle(.timedOut)
         #expect(afterFirstMiss == [.waitRecheck(.seconds(120))])
+    }
+
+    // MARK: - Manual retry
+
+    @Test("Manual retry fires the recheck probe immediately")
+    func manualRetryFiresRecheck() {
+        var machine = startedMachine()
+        descendToDown(&machine)
+
+        let commands = machine.handle(.retryRequested)
+        #expect(commands == [.sendProbe(timeout: HostLadder.probeTimeout)])
+        #expect(machine.mode == .probingRecheck(manual: true))
+    }
+
+    @Test("A failed manual retry does not consume the recheck ladder")
+    func manualRetryTimeoutKeepsCadence() {
+        var machine = startedMachine()
+        descendToDown(&machine)
+
+        // Two impatient clicks, both timing out: the current 1-minute delay
+        // restarts each time instead of escalating toward the 5-minute cap.
+        for _ in 1...2 {
+            _ = machine.handle(.retryRequested)
+            let afterTimeout = machine.handle(.timedOut)
+            #expect(afterTimeout == [.waitRecheck(.seconds(60))])
+            #expect(machine.recheckIndex == 0)
+            #expect(machine.availability == .down)
+        }
+
+        // The automatic cadence then escalates from where it left off.
+        _ = machine.handle(.recheckTimerFired)
+        let auto = machine.handle(.timedOut)
+        #expect(auto == [.waitRecheck(.seconds(120))])
+        #expect(machine.recheckIndex == 1)
+    }
+
+    @Test("A reply to a manual retry counts as the first trust reply")
+    func manualRetryReplyRecovers() {
+        var machine = startedMachine()
+        descendToDown(&machine)
+
+        _ = machine.handle(.retryRequested)
+        _ = machine.handle(.replyReceived)
+        #expect(machine.consecutiveReplies == 1)
+        #expect(machine.availability == .down)
+
+        let recovered = machine.handle(.replyReceived)
+        #expect(recovered == [.notifyRecovered, .enterSleep])
+        #expect(machine.availability == .up)
     }
 
     @Test("DOWN -> UP requires two consecutive replies")
@@ -303,19 +352,22 @@ struct HostLadderTests {
         #expect(machine.handle(.timedOut).isEmpty)
         #expect(machine.handle(.replyReceived).isEmpty)
         #expect(machine.handle(.recheckTimerFired).isEmpty)
+        #expect(machine.handle(.retryRequested).isEmpty)
         #expect(machine.handle(.started).isEmpty)
         #expect(machine == before)
     }
 
-    @Test("recheckTimerFired outside waitingRecheck is ignored")
+    @Test("Recheck events outside waitingRecheck are ignored")
     func recheckTimerIgnoredElsewhere() {
         var idle = HostLadder()
         #expect(idle.handle(.recheckTimerFired).isEmpty)
+        #expect(idle.handle(.retryRequested).isEmpty)
         #expect(idle.mode == .idle)
 
         var probing = startedMachine()
         let before = probing
         #expect(probing.handle(.recheckTimerFired).isEmpty)
+        #expect(probing.handle(.retryRequested).isEmpty)
         #expect(probing == before)
     }
 

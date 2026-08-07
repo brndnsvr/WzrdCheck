@@ -18,6 +18,9 @@
 /// - DOWN hosts are never abandoned: rechecked after 1 min, then 2 min, then
 ///   every 5 min, forever. Each fresh DOWN restarts the recheck ladder at
 ///   1 min, so a reboot that finished just as DOWN was declared is caught fast.
+/// - A manual retry (`retryRequested`) fires the recheck immediately; if it
+///   times out, the recheck ladder is NOT advanced — the current delay simply
+///   restarts, so impatient clicking can never slow the automatic cadence.
 /// - Two consecutive replies make the host UP/healthy: stop probing and sleep
 ///   for a configurable interval, then re-enter the ladder at rung 1.
 /// - The consecutive-reply counter resets on any timeout and on wake from
@@ -69,7 +72,9 @@ public struct HostLadder: Sendable, Equatable {
         /// never race.
         case probing(rung: Int)
         /// A single recheck probe is outstanding while the host is DOWN.
-        case probingRecheck
+        /// `manual` remembers whether the user requested it, because a
+        /// timed-out manual recheck must not advance the recheck ladder.
+        case probingRecheck(manual: Bool)
         /// Healthy sleep after two consecutive replies.
         case sleeping
         /// DOWN; waiting for the next recheck slot.
@@ -82,6 +87,9 @@ public struct HostLadder: Sendable, Equatable {
         case timedOut
         case wokeFromSleep
         case recheckTimerFired
+        /// The user asked for an immediate recheck while DOWN (the runtime
+        /// cut the recheck wait short). Ignored in every other mode.
+        case retryRequested
     }
 
     public enum Command: Sendable, Equatable {
@@ -151,8 +159,8 @@ public struct HostLadder: Sendable, Equatable {
             let wait = Command.waitRecheck(Self.recheckDelays[0])
             return wasDown ? [wait] : [.notifyDown, wait]
 
-        case (.waitingRecheck, .recheckTimerFired):
-            mode = .probingRecheck
+        case (.waitingRecheck, .recheckTimerFired), (.waitingRecheck, .retryRequested):
+            mode = .probingRecheck(manual: event == .retryRequested)
             return [.sendProbe(timeout: Self.probeTimeout)]
 
         case (.probingRecheck, .replyReceived):
@@ -161,9 +169,11 @@ public struct HostLadder: Sendable, Equatable {
             consecutiveReplies = 1
             return probe(rung: 1)
 
-        case (.probingRecheck, .timedOut):
+        case (.probingRecheck(let manual), .timedOut):
             consecutiveReplies = 0
-            recheckIndex = min(recheckIndex + 1, Self.recheckDelays.count - 1)
+            if !manual {
+                recheckIndex = min(recheckIndex + 1, Self.recheckDelays.count - 1)
+            }
             mode = .waitingRecheck
             return [.waitRecheck(Self.recheckDelays[recheckIndex])]
 

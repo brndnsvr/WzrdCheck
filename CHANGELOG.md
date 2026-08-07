@@ -4,6 +4,14 @@ All notable changes to WzrdCheck are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Down hosts show a ↻ button in the menu that retries immediately, cutting
+  the recheck wait short instead of waiting out the timer. A failed manual
+  retry restarts the current recheck delay rather than escalating the
+  ladder, so impatient clicking never slows the automatic cadence.
+
 ## [1.1.0] - 2026-08-07
 
 ### Changed
