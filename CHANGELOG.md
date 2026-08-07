@@ -4,7 +4,7 @@ All notable changes to WzrdCheck are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-08-07
 
 ### Changed
 - Probe ladder reworked: every probe now uses a fixed 5-second reply timeout,
@@ -27,6 +27,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Settings no longer shows a stray "5" next to the healthy-sleep field; the
   field is now properly labeled "Duration".
+- Unbundled dev runs (`swift run`) now register as an accessory app so the
+  Settings window can actually receive keyboard input.
 
 ## [1.0.0] - 2026-08-06
 
