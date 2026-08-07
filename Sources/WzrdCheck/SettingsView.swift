@@ -73,22 +73,24 @@ struct SettingsView: View {
             }
 
             Section("Healthy sleep") {
-                HStack {
-                    TextField("Duration", text: $sleepValueText)
-                        .textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 70)
-                        .onChange(of: sleepValueText) { _, newValue in
-                            commitSleepValue(newValue)
+                LabeledContent("Duration") {
+                    HStack {
+                        TextField("Duration", text: $sleepValueText)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 70)
+                            .labelsHidden()
+                            .onChange(of: sleepValueText) { _, newValue in
+                                commitSleepValue(newValue)
+                            }
+                        Picker("Unit", selection: $model.settings.sleepUnit) {
+                            ForEach(SleepUnit.allCases) { unit in
+                                Text(unit.rawValue).tag(unit)
+                            }
                         }
-                    Picker("", selection: $model.settings.sleepUnit) {
-                        ForEach(SleepUnit.allCases) { unit in
-                            Text(unit.rawValue).tag(unit)
-                        }
+                        .labelsHidden()
+                        .frame(width: 110)
                     }
-                    .labelsHidden()
-                    .frame(width: 110)
-                    Spacer()
                 }
                 if let sleepFieldMessage {
                     Text(sleepFieldMessage)
