@@ -4,8 +4,8 @@ import UserNotifications
 
 /// Transition-only notifications: fired when a host transitions INTO down
 /// (including a freshly added host's first full descent) and on DOWN -> UP
-/// recovery. Never per-probe — a dead host's hourly timeouts stay silent, and
-/// a host that is healthy from the start is silent too.
+/// recovery. Never per-probe — a dead host's recheck timeouts stay silent,
+/// and a host that is healthy from the start is silent too.
 ///
 /// UNUserNotificationCenter only works from a real bundled .app; when running
 /// as a bare binary (`swift run`) every call is skipped and logged instead.
@@ -41,7 +41,7 @@ final class Notifier: NSObject {
         deliver(
             hostID: host.id,
             title: "\(host.config.address) is down",
-            body: "No echo reply after the full probe ladder (2m 55s). Probing hourly until it returns."
+            body: "No echo reply after the full probe ladder (5m 05s). Rechecking every few minutes until it returns."
         )
     }
 

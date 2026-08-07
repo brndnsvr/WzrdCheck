@@ -2,38 +2,51 @@
 ///
 /// This is a pure, synchronous state machine: it owns no clocks, sockets, or
 /// timers. The runtime feeds it events (`started`, `replyReceived`, `timedOut`,
-/// `wokeFromSleep`, `hourlyTimerFired`) and executes the commands it returns
-/// (send a probe with a given reply timeout, enter healthy sleep, wait for the
-/// next hourly probe, post a transition notification).
+/// `wokeFromSleep`, `recheckTimerFired`) and executes the commands it returns
+/// (wait, send a probe, enter healthy sleep, wait for the next recheck, post a
+/// transition notification).
 ///
 /// Ladder rules:
-/// - Ten rungs; each rung's value is the ICMP echo *reply timeout*:
-///   1, 2, 3, 4, 5, 10, 20, 30, 40, 60 seconds.
+/// - Every probe uses the same 5 s echo reply timeout — an unanswered echo
+///   request is never answered late, so longer windows are dead air. The
+///   walkout cadence lives in the gap scheduled after each timeout instead.
+/// - Nine rungs. Gaps after a miss: 0, 5, 10, 25, then 55 s — probes go out
+///   at 0:00, 0:05, 0:15, 0:30, 1:00, then once a minute.
 /// - A reply on any rung resets to rung 1 immediately.
-/// - A timeout advances to the next rung; a timeout on rung 10 marks the host
-///   DOWN (175 s from first probe to DOWN with no replies).
-/// - DOWN hosts are never abandoned: one probe per hour, forever.
+/// - A timeout advances to the next rung; a timeout on rung 9 marks the host
+///   DOWN (5 m 05 s from first probe to DOWN with no replies).
+/// - DOWN hosts are never abandoned: rechecked after 1 min, then 2 min, then
+///   every 5 min, forever. Each fresh DOWN restarts the recheck ladder at
+///   1 min, so a reboot that finished just as DOWN was declared is caught fast.
 /// - Two consecutive replies make the host UP/healthy: stop probing and sleep
 ///   for a configurable interval, then re-enter the ladder at rung 1.
 /// - The consecutive-reply counter resets on any timeout and on wake from
 ///   sleep, so trust must be re-earned with two fresh replies each cycle.
-/// - A reply to the hourly probe counts as the first of the two consecutive
+/// - A reply to a recheck probe counts as the first of the two consecutive
 ///   replies required to clear DOWN.
 public struct HostLadder: Sendable, Equatable {
 
-    /// Echo reply timeouts for rungs 1...10.
-    public static let rungTimeouts: [Duration] = [
-        .seconds(1), .seconds(2), .seconds(3), .seconds(4), .seconds(5),
-        .seconds(10), .seconds(20), .seconds(30), .seconds(40), .seconds(60),
+    /// Echo reply timeout for every probe. Generous against any real RTT;
+    /// cadence is carried by `rungGaps`, not by stretching this.
+    public static let probeTimeout: Duration = .seconds(5)
+
+    /// Gap between a timeout on rung k and the probe on rung k+1
+    /// (index k-1). Fast head to absorb blips, then a 1-minute cadence so a
+    /// host that comes back mid-walkout is re-probed within 60 s (returning
+    /// during the final rung's reply window is caught by the first 1-minute
+    /// recheck instead — ~65 s worst case).
+    public static let rungGaps: [Duration] = [
+        .zero, .seconds(5), .seconds(10), .seconds(25),
+        .seconds(55), .seconds(55), .seconds(55), .seconds(55),
     ]
 
-    public static var rungCount: Int { rungTimeouts.count }
+    public static var rungCount: Int { rungGaps.count + 1 }
 
-    /// Reply timeout for the single hourly probe while DOWN.
-    public static let hourlyProbeTimeout: Duration = .seconds(5)
-
-    /// Interval between probes while DOWN.
-    public static let hourlyInterval: Duration = .seconds(3600)
+    /// Delays before successive recheck probes while DOWN; the last entry
+    /// repeats forever.
+    public static let recheckDelays: [Duration] = [
+        .seconds(60), .seconds(120), .seconds(300),
+    ]
 
     /// Consecutive replies required before the host is trusted as UP.
     public static let repliesToTrust = 2
@@ -50,14 +63,17 @@ public struct HostLadder: Sendable, Equatable {
     public enum Mode: Sendable, Equatable {
         /// Freshly created; nothing scheduled until `.started`.
         case idle
-        /// A ladder probe is outstanding on the given 1-based rung.
+        /// A ladder probe is outstanding on the given 1-based rung — or, on
+        /// rungs 2+, the pre-probe gap is still being waited out. The runtime
+        /// executes each command batch sequentially, so the two phases can
+        /// never race.
         case probing(rung: Int)
-        /// A single hourly probe is outstanding while the host is DOWN.
-        case probingHourly
+        /// A single recheck probe is outstanding while the host is DOWN.
+        case probingRecheck
         /// Healthy sleep after two consecutive replies.
         case sleeping
-        /// DOWN; waiting for the next hourly probe slot.
-        case waitingHourly
+        /// DOWN; waiting for the next recheck slot.
+        case waitingRecheck
     }
 
     public enum Event: Sendable, Equatable {
@@ -65,16 +81,19 @@ public struct HostLadder: Sendable, Equatable {
         case replyReceived
         case timedOut
         case wokeFromSleep
-        case hourlyTimerFired
+        case recheckTimerFired
     }
 
     public enum Command: Sendable, Equatable {
+        /// Wait this long before executing the next command in the batch
+        /// (the gap that paces the walkout).
+        case waitBeforeProbe(Duration)
         /// Send one echo request and wait up to `timeout` for the reply.
         case sendProbe(timeout: Duration)
         /// Two consecutive replies: stop probing for the user's sleep interval.
         case enterSleep
-        /// DOWN: wait this long before the next hourly probe.
-        case waitHourly(Duration)
+        /// DOWN: wait this long before the next recheck probe.
+        case waitRecheck(Duration)
         /// Transitioned into DOWN — from up, or from unknown (a freshly added
         /// host that turns out to be dead is worth an alert too; deliberate
         /// extension of the "UP -> DOWN only" rule, deduplicated while down).
@@ -86,6 +105,10 @@ public struct HostLadder: Sendable, Equatable {
     public private(set) var mode: Mode = .idle
     public private(set) var availability: Availability = .unknown
     public private(set) var consecutiveReplies = 0
+
+    /// Position on the recheck ladder while DOWN: index into `recheckDelays`,
+    /// clamped at the last entry.
+    public private(set) var recheckIndex = 0
 
     /// The rung of the currently outstanding ladder probe, if any.
     public var currentRung: Int? {
@@ -117,30 +140,32 @@ public struct HostLadder: Sendable, Equatable {
         case (.probing(let rung), .timedOut):
             consecutiveReplies = 0
             if rung < Self.rungCount {
-                return probe(rung: rung + 1)
+                return probe(rung: rung + 1, after: Self.rungGaps[rung - 1])
             }
-            // Timeout on the final rung: the host is DOWN.
+            // Timeout on the final rung: the host is DOWN. Every fresh DOWN
+            // starts the recheck ladder over at its shortest delay.
             let wasDown = availability == .down
             availability = .down
-            mode = .waitingHourly
-            return wasDown
-                ? [.waitHourly(Self.hourlyInterval)]
-                : [.notifyDown, .waitHourly(Self.hourlyInterval)]
+            mode = .waitingRecheck
+            recheckIndex = 0
+            let wait = Command.waitRecheck(Self.recheckDelays[0])
+            return wasDown ? [wait] : [.notifyDown, wait]
 
-        case (.waitingHourly, .hourlyTimerFired):
-            mode = .probingHourly
-            return [.sendProbe(timeout: Self.hourlyProbeTimeout)]
+        case (.waitingRecheck, .recheckTimerFired):
+            mode = .probingRecheck
+            return [.sendProbe(timeout: Self.probeTimeout)]
 
-        case (.probingHourly, .replyReceived):
-            // The hourly reply is the first of the two consecutive replies
+        case (.probingRecheck, .replyReceived):
+            // The recheck reply is the first of the two consecutive replies
             // required before declaring the host UP again.
             consecutiveReplies = 1
             return probe(rung: 1)
 
-        case (.probingHourly, .timedOut):
+        case (.probingRecheck, .timedOut):
             consecutiveReplies = 0
-            mode = .waitingHourly
-            return [.waitHourly(Self.hourlyInterval)]
+            recheckIndex = min(recheckIndex + 1, Self.recheckDelays.count - 1)
+            mode = .waitingRecheck
+            return [.waitRecheck(Self.recheckDelays[recheckIndex])]
 
         default:
             // Stale or out-of-order event (e.g. a timeout that raced a reply
@@ -149,8 +174,9 @@ public struct HostLadder: Sendable, Equatable {
         }
     }
 
-    private mutating func probe(rung: Int) -> [Command] {
+    private mutating func probe(rung: Int, after gap: Duration = .zero) -> [Command] {
         mode = .probing(rung: rung)
-        return [.sendProbe(timeout: Self.rungTimeouts[rung - 1])]
+        let send = Command.sendProbe(timeout: Self.probeTimeout)
+        return gap == .zero ? [send] : [.waitBeforeProbe(gap), send]
     }
 }

@@ -7,17 +7,25 @@ hammer anything in between.
 
 ## The probe ladder
 
-Each rung's value is the ICMP echo **reply timeout** (not a sleep). One echo
-request is sent, then the app waits up to N seconds for the reply:
+Every echo request waits up to **5 seconds** for its reply — an unanswered
+request is never answered late, so longer windows would just be dead air.
+The ladder's decay lives in the **gap** scheduled after each miss instead:
 
-| rung    | 1 | 2 | 3 | 4 | 5 | 6  | 7  | 8  | 9  | 10 |
-|---------|---|---|---|---|---|----|----|----|----|----|
-| timeout | 1 | 2 | 3 | 4 | 5 | 10 | 20 | 30 | 40 | 60 |
+| probe   | 1    | 2    | 3    | 4    | 5    | 6    | 7    | 8    | 9    |
+|---------|------|------|------|------|------|------|------|------|------|
+| sent at | 0:00 | 0:05 | 0:15 | 0:30 | 1:00 | 2:00 | 3:00 | 4:00 | 5:00 |
+
+Retry immediately, then at 15 s, 30 s, 1 minute — then once a minute.
 
 - Reply on any rung → reset to rung 1 immediately.
-- Timeout → advance to the next rung.
-- Timeout on rung 10 → host is **DOWN** (2m 55s from first silence).
-- DOWN hosts get one probe per hour, forever, until removed.
+- Timeout → wait the rung's gap, then probe the next rung. A host that comes
+  back mid-walkout is re-probed within 60 seconds — or by the first 1-minute
+  recheck (~65 s worst case) if it returns during the final rung's reply
+  window.
+- Timeout on rung 9 → host is **DOWN** (5m 05s from first silence).
+- DOWN hosts are rechecked after 1 minute, then 2, then every 5 minutes,
+  forever, until removed. Each fresh DOWN restarts the recheck ladder at
+  1 minute.
 - Two consecutive replies → host is trusted **UP**; probing pauses for the
   configurable sleep interval (default 5 minutes), then trust is re-earned
   with two fresh replies.
@@ -60,7 +68,10 @@ Notifications only deliver from the bundled, signed `.app` — not from a bare
 - Hosts and settings persist to JSON under Application Support (inside the
   sandbox container). Every host restarts at a clean rung-1 state on launch.
 - `WZRDCHECK_TIME_SCALE=60` in the environment compresses all timings 60×
-  (debug aid for exercising transitions without waiting 175 real seconds).
+  (debug aid for exercising transitions without waiting 305 real seconds).
+  The scaled echo reply timeout is floored at 1 second so live hosts with
+  real-world RTTs don't spuriously fail; a fully dead walkout therefore
+  takes ~13 s at scale 60 rather than a proportional ~5 s.
 - Time-sensitive notifications (break through Focus) are a user setting,
   default off. Delivering them as time-sensitive additionally requires
   signing with `Support/WzrdCheck-TimeSensitive.entitlements` and a

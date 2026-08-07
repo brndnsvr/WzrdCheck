@@ -74,7 +74,7 @@ struct SettingsView: View {
 
             Section("Healthy sleep") {
                 HStack {
-                    TextField("5", text: $sleepValueText)
+                    TextField("Duration", text: $sleepValueText)
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 70)

@@ -107,8 +107,13 @@ struct HostRow: View {
             if let wake = host.sleepUntil {
                 return Text("\(base) · wakes in \(Text(wake, style: .relative))")
             }
-        case .waitingHourly:
-            if let next = host.nextHourlyProbeAt {
+        case .waitingRecheck:
+            if let next = host.nextRecheckAt {
+                return Text("\(base) · next probe in \(Text(next, style: .relative))")
+            }
+        case .probing:
+            // Mid-walkout gap; cleared while a probe is actually in flight.
+            if let next = host.nextProbeAt {
                 return Text("\(base) · next probe in \(Text(next, style: .relative))")
             }
         default:

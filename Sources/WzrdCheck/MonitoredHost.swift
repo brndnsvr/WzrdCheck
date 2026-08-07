@@ -4,9 +4,9 @@ import os
 import WzrdCheckCore
 
 /// Debug-only time compression: set WZRDCHECK_TIME_SCALE=60 in the
-/// environment to make every ladder timeout, sleep, and hourly wait run
+/// environment to make every ladder gap, sleep, and recheck wait run
 /// 60x faster. Used to verify notification transitions without waiting
-/// 175 real seconds for a full descent. Defaults to 1 (real time).
+/// 305 real seconds for a full descent. Defaults to 1 (real time).
 enum TimeScale {
     static let factor: Double = {
         guard let raw = ProcessInfo.processInfo.environment["WZRDCHECK_TIME_SCALE"],
@@ -25,9 +25,9 @@ enum HostDisplayState {
 }
 
 /// Runtime driver for one monitored host: owns the ladder state machine,
-/// executes its commands (probe / sleep / hourly wait / notify), and exposes
-/// observable status for the UI. Each host is independently scheduled — there
-/// is no global tick.
+/// executes its commands (wait / probe / sleep / recheck / notify), and
+/// exposes observable status for the UI. Each host is independently
+/// scheduled — there is no global tick.
 @MainActor
 @Observable
 final class MonitoredHost: Identifiable {
@@ -44,7 +44,8 @@ final class MonitoredHost: Identifiable {
     private(set) var lastRTT: Duration?
     private(set) var downSince: Date?
     private(set) var sleepUntil: Date?
-    private(set) var nextHourlyProbeAt: Date?
+    private(set) var nextProbeAt: Date?
+    private(set) var nextRecheckAt: Date?
     private(set) var resolvedNumericHost: String?
 
     /// Stable per-host ICMP identifier; sequence increments per probe so
@@ -94,8 +95,18 @@ final class MonitoredHost: Identifiable {
                 notifier?.notifyRecovered(host: self)
                 downSince = nil
 
+            case .waitBeforeProbe(let gap):
+                let wait = TimeScale.scaled(gap)
+                nextProbeAt = Date().addingTimeInterval(wait.timeInterval)
+                defer { nextProbeAt = nil }
+                do { try await Task.sleep(for: wait) } catch { return nil }
+                cachedAddress = nil // hostnames may move during an outage
+
             case .sendProbe(let timeout):
-                nextEvent = await probe(timeout: TimeScale.scaled(timeout))
+                // The scaled reply timeout races real network RTT: floor it
+                // at 1 s so TIME_SCALE testing doesn't fail live hosts merely
+                // for being more than 83 ms away.
+                nextEvent = await probe(timeout: max(TimeScale.scaled(timeout), .seconds(1)))
 
             case .enterSleep:
                 let interval = TimeScale.scaled(sleepIntervalProvider())
@@ -105,13 +116,13 @@ final class MonitoredHost: Identifiable {
                 cachedAddress = nil // hostnames may point elsewhere after a sleep
                 nextEvent = .wokeFromSleep
 
-            case .waitHourly(let interval):
-                let wait = TimeScale.scaled(interval)
-                nextHourlyProbeAt = Date().addingTimeInterval(wait.timeInterval)
-                defer { nextHourlyProbeAt = nil }
+            case .waitRecheck(let delay):
+                let wait = TimeScale.scaled(delay)
+                nextRecheckAt = Date().addingTimeInterval(wait.timeInterval)
+                defer { nextRecheckAt = nil }
                 do { try await Task.sleep(for: wait) } catch { return nil }
                 cachedAddress = nil
-                nextEvent = .hourlyTimerFired
+                nextEvent = .recheckTimerFired
             }
         }
         return nextEvent
@@ -160,7 +171,7 @@ extension MonitoredHost {
         switch machine.mode {
         case .sleeping:
             return .sleeping
-        case .waitingHourly, .probingHourly:
+        case .waitingRecheck, .probingRecheck:
             return .down
         case .probing:
             switch machine.availability {
@@ -177,9 +188,9 @@ extension MonitoredHost {
         switch machine.mode {
         case .sleeping:
             return "Up · sleeping"
-        case .waitingHourly:
+        case .waitingRecheck:
             return "Down"
-        case .probingHourly:
+        case .probingRecheck:
             return "Down · probing"
         case .probing(let rung):
             let prefix: String

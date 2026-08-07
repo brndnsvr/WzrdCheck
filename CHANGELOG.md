@@ -4,6 +4,30 @@ All notable changes to WzrdCheck are documented in this file. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Probe ladder reworked: every probe now uses a fixed 5-second reply timeout,
+  with the decay moved into escalating gaps after each miss — retries go out
+  immediately, then at 15 s, 30 s, and 1 minute from first silence, then once
+  a minute. A host is marked DOWN after 9 straight misses — 5m 05s from first
+  silence instead of 2m 55s — so a quick host reboot no longer false-alarms.
+- DOWN hosts are now rechecked after 1 minute, then 2, then every 5 minutes
+  (previously once per hour): recovery is noticed within minutes instead of
+  up to an hour. Each fresh DOWN restarts the recheck ladder at 1 minute.
+- The menu shows a live "next probe in …" countdown during walkout gaps,
+  not just while waiting for a down-host recheck.
+- `WZRDCHECK_TIME_SCALE` now floors the scaled reply timeout at 1 second so
+  compressed-time testing doesn't spuriously fail live hosts over slow links.
+- `WzrdCheckCore.HostLadder` API: `rungTimeouts`/`hourlyInterval`/
+  `hourlyProbeTimeout` replaced by `probeTimeout`/`rungGaps`/`recheckDelays`;
+  the `hourly` mode, event, and command cases are renamed to `recheck` and a
+  `waitBeforeProbe` command carries the walkout gaps.
+
+### Fixed
+- Settings no longer shows a stray "5" next to the healthy-sleep field; the
+  field is now properly labeled "Duration".
+
 ## [1.0.0] - 2026-08-06
 
 ### Added
